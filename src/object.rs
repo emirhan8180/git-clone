@@ -1,17 +1,60 @@
-pub fn get_content_object(content: &[u8]) -> Vec<u8> {
-    let mut data = Vec::new();
+use std::{
+    fs::{File, create_dir},
+    io::Write,
+    path::Path,
+};
 
-    data.extend_from_slice(b"blob ");
-    data.extend_from_slice(content.len().to_string().as_bytes());
-    data.push(0);
-    data.extend_from_slice(content);
+use anyhow::Context;
+use flate2::Compression;
+use sha1::{Digest, Sha1};
 
-    data
+pub(crate) struct Object {
+    data: Vec<u8>,
+}
+
+impl Object {
+    pub(crate) fn new(content: &[u8]) -> Self {
+        let mut data = Vec::new();
+
+        data.extend_from_slice(b"blob ");
+        data.extend_from_slice(content.len().to_string().as_bytes());
+        data.push(0);
+        data.extend_from_slice(content);
+
+        Self { data }
+    }
+
+    pub(crate) fn get_hash(&self, write: bool) -> anyhow::Result<String> {
+        let hash = hex::encode(Sha1::digest(&self.data));
+
+        if !write {
+            return Ok(hash);
+        }
+
+        let object_dir = Path::new(".git/objects").join(&hash[..2]);
+        create_dir(&object_dir)
+            .with_context(|| format!("failed to create object directory at {object_dir:?}"))?;
+
+        let object_file_path = object_dir.join(&hash[2..]);
+        let file = File::create(&object_file_path)
+            .with_context(|| format!("failed to create object file at {object_file_path:?}"))?;
+
+        let mut encoder = flate2::write::ZlibEncoder::new(file, Compression::default());
+        encoder
+            .write_all(&self.data)
+            .with_context(|| format!("failed to write the encoded data to {object_file_path:?}"))?;
+
+        Ok(hash)
+    }
 }
 
 #[cfg(test)]
 mod test {
     use super::*;
+
+    fn get_content_object(content: &[u8]) -> Vec<u8> {
+        Object::new(content).data
+    }
 
     #[test]
     fn test_empty_content() {
@@ -57,7 +100,6 @@ mod test {
     fn test_header_format() {
         let result = get_content_object(b"abc");
 
-        // Header should be exactly "blob 3\0"
         assert_eq!(&result[..7], b"blob 3\0");
         assert_eq!(&result[7..], b"abc");
     }
