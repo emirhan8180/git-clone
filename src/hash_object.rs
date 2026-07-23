@@ -6,7 +6,7 @@ use std::{
 
 use anyhow::{Context, bail};
 
-use crate::object::Object;
+use crate::object::{Object, ObjectKind};
 
 pub fn hash_object(write: bool, use_stdin: bool, file: Option<PathBuf>) -> anyhow::Result<()> {
     let content = if use_stdin {
@@ -21,7 +21,8 @@ pub fn hash_object(write: bool, use_stdin: bool, file: Option<PathBuf>) -> anyho
         bail!("you should either pass stdin or file option");
     };
 
-    println!("{}", Object::new(&content).get_hash(write)?);
+    let hash = Object::new(&content, ObjectKind::Blob).get_hash(write)?;
+    println!("{hash}");
 
     Ok(())
 }

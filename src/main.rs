@@ -10,6 +10,7 @@ use git_clone::{
     cat_file::{PrintMode, get_print_value},
     hash_object::hash_object,
     init::init_git,
+    write_tree::get_tree,
 };
 
 #[derive(Parser)]
@@ -41,6 +42,8 @@ enum Commands {
         kind: bool,
         hash: String,
     },
+
+    WriteTree,
 }
 
 fn main() -> anyhow::Result<()> {
@@ -83,6 +86,8 @@ fn main() -> anyhow::Result<()> {
 
             print!("{result}");
         }
+
+        Commands::WriteTree => println!("{}", get_tree(Path::new("."))?),
     }
 
     Ok(())

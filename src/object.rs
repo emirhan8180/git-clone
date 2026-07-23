@@ -1,5 +1,5 @@
 use std::{
-    fs::{File, create_dir},
+    fs::{File, create_dir_all},
     io::Write,
     path::Path,
 };
@@ -12,11 +12,20 @@ pub(crate) struct Object {
     data: Vec<u8>,
 }
 
+pub(crate) enum ObjectKind {
+    Blob,
+    Tree,
+}
+
 impl Object {
-    pub(crate) fn new(content: &[u8]) -> Self {
+    pub(crate) fn new(content: &[u8], kind: ObjectKind) -> Self {
         let mut data = Vec::new();
 
-        data.extend_from_slice(b"blob ");
+        data.extend_from_slice(match kind {
+            ObjectKind::Blob => b"blob",
+            ObjectKind::Tree => b"tree",
+        });
+        data.push(b' ');
         data.extend_from_slice(content.len().to_string().as_bytes());
         data.push(0);
         data.extend_from_slice(content);
@@ -32,7 +41,7 @@ impl Object {
         }
 
         let object_dir = Path::new(".git/objects").join(&hash[..2]);
-        create_dir(&object_dir)
+        create_dir_all(&object_dir)
             .with_context(|| format!("failed to create object directory at {object_dir:?}"))?;
 
         let object_file_path = object_dir.join(&hash[2..]);
@@ -52,18 +61,22 @@ impl Object {
 mod test {
     use super::*;
 
-    fn get_content_object(content: &[u8]) -> Vec<u8> {
-        Object::new(content).data
-    }
-
     #[test]
     fn test_empty_content() {
-        assert_eq!(get_content_object(b""), b"blob 0\0".to_vec());
+        let result = Object::new(b"", ObjectKind::Blob).data;
+        assert_eq!(result, b"blob 0\0");
     }
 
     #[test]
     fn test_simple_content() {
-        assert_eq!(get_content_object(b"hello"), b"blob 5\0hello".to_vec());
+        let result = Object::new(b"hello", ObjectKind::Blob).data;
+        assert_eq!(result, b"blob 5\0hello");
+    }
+
+    #[test]
+    fn test_tree_object() {
+        let result = Object::new(b"abc", ObjectKind::Tree).data;
+        assert_eq!(result, b"tree 3\0abc");
     }
 
     #[test]
@@ -72,12 +85,14 @@ mod test {
             b'b', b'l', b'o', b'b', b' ', b'4', 0, 0x00, 0x01, 0xFF, 0x7F,
         ];
 
-        assert_eq!(get_content_object(&[0x00, 0x01, 0xFF, 0x7F]), expected);
+        let result = Object::new(&[0x00, 0x01, 0xFF, 0x7F], ObjectKind::Blob).data;
+        assert_eq!(result, expected);
     }
 
     #[test]
     fn test_content_with_null_bytes() {
-        assert_eq!(get_content_object(b"a\0b\0c"), b"blob 5\0a\0b\0c".to_vec());
+        let result = Object::new(b"a\0b\0c", ObjectKind::Blob).data;
+        assert_eq!(result, b"blob 5\0a\0b\0c");
     }
 
     #[test]
@@ -85,12 +100,13 @@ mod test {
         let mut expected = b"blob 15\0".to_vec();
         expected.extend_from_slice("こんにちは".as_bytes());
 
-        assert_eq!(get_content_object("こんにちは".as_bytes()), expected);
+        let result = Object::new("こんにちは".as_bytes(), ObjectKind::Blob).data;
+        assert_eq!(result, expected);
     }
 
     #[test]
     fn test_large_content() {
-        let result = get_content_object(&vec![b'x'; 10_000]);
+        let result = Object::new(&vec![b'x'; 10_000], ObjectKind::Blob).data;
 
         assert!(result.starts_with(b"blob 10000\0"));
         assert_eq!(&result[11..], vec![b'x'; 10_000].as_slice());
@@ -98,7 +114,7 @@ mod test {
 
     #[test]
     fn test_header_format() {
-        let result = get_content_object(b"abc");
+        let result = Object::new(b"abc", ObjectKind::Blob).data;
 
         assert_eq!(&result[..7], b"blob 3\0");
         assert_eq!(&result[7..], b"abc");
@@ -106,7 +122,7 @@ mod test {
 
     #[test]
     fn test_length_matches_content() {
-        let result = get_content_object(b"abcdef");
+        let result = Object::new(b"abcdef", ObjectKind::Blob).data;
 
         let nul = result.iter().position(|&b| b == 0).unwrap();
 
@@ -115,5 +131,14 @@ mod test {
 
         assert_eq!(len, b"abcdef".len());
         assert_eq!(&result[nul + 1..], b"abcdef");
+    }
+
+    #[test]
+    fn test_object_kind() {
+        let blob = Object::new(b"x", ObjectKind::Blob);
+        let tree = Object::new(b"x", ObjectKind::Tree);
+
+        assert!(blob.data.starts_with(b"blob "));
+        assert!(tree.data.starts_with(b"tree "));
     }
 }
