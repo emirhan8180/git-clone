@@ -1,13 +1,12 @@
 use std::{
-    fs::{File, create_dir_all},
-    io::Read,
+    fs::create_dir_all,
     path::{Path, PathBuf},
 };
 
 use anyhow::Context;
 use clap::{ArgGroup, Parser, Subcommand};
 use git_clone::{
-    cat_file::{PrintMode, get_print_value},
+    cat_file::{get_kind, get_object, pretty_print},
     hash_object::hash_object,
     init::init_git,
     object::Object,
@@ -65,26 +64,16 @@ fn main() -> anyhow::Result<()> {
         } => hash_object(write, use_stdin, file)?,
 
         Commands::CatFile { pretty, kind, hash } => {
-            let file_path = Path::new(".git/objects").join(&hash[..2]).join(&hash[2..]);
-            let file = File::open(&file_path)
-                .with_context(|| format!("failed to open the file at {file_path:?}"))?;
+            let contents = get_object(&hash)?;
 
-            let mut decoder = flate2::read::ZlibDecoder::new(file);
-            let mut contents = String::new();
-            decoder
-                .read_to_string(&mut contents)
-                .with_context(|| format!("failed to decompress contents of {file_path:?}"))?;
+            let object_kind = get_kind(&contents)
+                .with_context(|| format!("the object {hash} has an invalid format"))?;
 
-            let mode = match (pretty, kind) {
-                (true, false) => PrintMode::Pretty,
-                (false, true) => PrintMode::Kind,
+            match (pretty, kind) {
+                (false, true) => println!("{object_kind}"),
+                (true, false) => pretty_print(&contents, object_kind)?,
                 _ => panic!("both pretty-print and kind can not be entered at the same time"),
-            };
-
-            let result = get_print_value(&contents, mode)
-                .with_context(|| format!("object in {file_path:?} is not in correct format"))?;
-
-            print!("{result}");
+            }
         }
 
         Commands::WriteTree => println!("{}", Object::get_tree(Path::new("."))?.hash_str),

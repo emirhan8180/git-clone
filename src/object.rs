@@ -30,7 +30,7 @@ pub struct Object {
     pub hash_str: String,
 }
 
-pub(crate) enum ObjectKind {
+pub enum ObjectKind {
     Blob,
     Tree,
 }

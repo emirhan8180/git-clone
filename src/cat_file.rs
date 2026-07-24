@@ -1,85 +1,54 @@
-pub enum PrintMode {
-    Pretty,
-    Kind,
+use std::{fs::File, io::Read, path::Path};
+
+use anyhow::{Context, bail};
+
+pub fn pretty_print(contents: &[u8], object_kind: &str) -> anyhow::Result<()> {
+    let null_pos = contents
+        .iter()
+        .position(|&c| c == 0)
+        .context("object has an invalid format")?;
+    let mut remaining_content = &contents[null_pos + 1..];
+
+    match object_kind {
+        "blob" => print!("{}", String::from_utf8_lossy(remaining_content)),
+        "tree" => {
+            while !remaining_content.is_empty() {
+                let space = remaining_content.iter().position(|&c| c == b' ').unwrap();
+                let mode = str::from_utf8(&remaining_content[..space]).unwrap();
+                let null = remaining_content.iter().position(|&c| c == 0).unwrap();
+                let path = str::from_utf8(&remaining_content[space + 1..null]).unwrap();
+                let hash = hex::encode(&remaining_content[null + 1..null + 21]);
+
+                let content = get_object(&hash)?;
+
+                let kind = get_kind(&content)
+                    .with_context(|| format!("the object {hash} has an invalid format"))?;
+
+                println!("{mode} {kind} {hash}      {path}");
+
+                remaining_content = &remaining_content[null + 21..];
+            }
+        }
+        _ => bail!("unknown object type"),
+    }
+
+    Ok(())
 }
 
-pub fn get_print_value(contents: &str, mode: PrintMode) -> Option<&str> {
-    Some(match mode {
-        PrintMode::Pretty => &contents[contents.find('\0')? + 1..],
-        PrintMode::Kind => &contents[..contents.find(' ')?],
-    })
+pub fn get_object(hash: &str) -> anyhow::Result<Vec<u8>> {
+    let file_path = Path::new(".git/objects").join(&hash[..2]).join(&hash[2..]);
+    let file = File::open(&file_path)
+        .with_context(|| format!("failed to open the file at {file_path:?}"))?;
+
+    let mut decoder = flate2::read::ZlibDecoder::new(file);
+    let mut contents = Vec::new();
+    decoder
+        .read_to_end(&mut contents)
+        .with_context(|| format!("failed to decompress contents of {file_path:?}"))?;
+
+    Ok(contents)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn pretty_returns_text_after_null() {
-        let result = get_print_value("kind\0pretty value", PrintMode::Pretty);
-        assert_eq!(result, Some("pretty value"));
-    }
-
-    #[test]
-    fn pretty_returns_empty_when_null_at_end() {
-        assert_eq!(get_print_value("kind\0", PrintMode::Pretty), Some(""));
-    }
-
-    #[test]
-    fn pretty_returns_rest_after_first_null() {
-        let result = get_print_value("kind\0first\0second", PrintMode::Pretty);
-        assert_eq!(result, Some("first\0second"));
-    }
-
-    #[test]
-    fn pretty_returns_none_without_null() {
-        assert_eq!(get_print_value("kind pretty", PrintMode::Pretty), None);
-    }
-
-    #[test]
-    fn pretty_handles_null_at_beginning() {
-        let result = get_print_value("\0pretty", PrintMode::Pretty);
-        assert_eq!(result, Some("pretty"));
-    }
-
-    #[test]
-    fn kind_returns_text_before_space() {
-        let result = get_print_value("kind pretty", PrintMode::Kind);
-        assert_eq!(result, Some("kind"));
-    }
-
-    #[test]
-    fn kind_returns_empty_when_space_at_beginning() {
-        assert_eq!(get_print_value(" leading", PrintMode::Kind), Some(""));
-    }
-
-    #[test]
-    fn kind_returns_none_without_space() {
-        assert_eq!(get_print_value("kind", PrintMode::Kind), None);
-    }
-
-    #[test]
-    fn kind_uses_first_space_only() {
-        let result = get_print_value("kind pretty value", PrintMode::Kind);
-        assert_eq!(result, Some("kind"));
-    }
-
-    #[test]
-    fn kind_preserves_null_character_after_space() {
-        let result = get_print_value("kind \0pretty", PrintMode::Kind);
-        assert_eq!(result, Some("kind"));
-    }
-
-    #[test]
-    fn empty_string_returns_none_for_both_modes() {
-        assert_eq!(get_print_value("", PrintMode::Pretty), None);
-        assert_eq!(get_print_value("", PrintMode::Kind), None);
-    }
-
-    #[test]
-    fn delimiters_in_reverse_order() {
-        let input = "kind \0pretty";
-        assert_eq!(get_print_value(input, PrintMode::Kind), Some("kind"));
-        assert_eq!(get_print_value(input, PrintMode::Pretty), Some("pretty"));
-    }
+pub fn get_kind(contents: &[u8]) -> Option<&str> {
+    str::from_utf8(&contents[..contents.iter().position(|&c| c == b' ')?]).ok()
 }
