@@ -29,6 +29,19 @@ pub fn pretty_print(contents: &[u8], object_kind: &str) -> anyhow::Result<()> {
                 remaining_content = &remaining_content[null + 21..];
             }
         }
+        "commit" => {
+            let null = remaining_content.iter().position(|&c| c == 0).unwrap();
+            let message = str::from_utf8(&remaining_content[..null])?;
+            let hash = hex::encode(&remaining_content[null + 1..null + 21]);
+            remaining_content = &remaining_content[null + 21..];
+
+            println!("tree {hash}");
+            if !remaining_content.is_empty() {
+                println!("parent: commit {}", hex::encode(remaining_content));
+            }
+            println!();
+            print!("{message}");
+        }
         _ => bail!("unknown object type"),
     }
 

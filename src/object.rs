@@ -16,6 +16,7 @@ fn get_object_data(content: &[u8], kind: ObjectKind) -> Vec<u8> {
     data.extend_from_slice(match kind {
         ObjectKind::Blob => b"blob",
         ObjectKind::Tree => b"tree",
+        ObjectKind::Commit => b"commit",
     });
     data.push(b' ');
     data.extend_from_slice(content.len().to_string().as_bytes());
@@ -33,10 +34,11 @@ pub struct Object {
 pub enum ObjectKind {
     Blob,
     Tree,
+    Commit,
 }
 
 impl Object {
-    pub(crate) fn new(content: &[u8], kind: ObjectKind) -> Self {
+    pub fn new(content: &[u8], kind: ObjectKind) -> Self {
         let data = get_object_data(content, kind);
         let hash = Sha1::digest(&data);
 
@@ -47,7 +49,7 @@ impl Object {
         }
     }
 
-    pub(crate) fn write(&self) -> anyhow::Result<()> {
+    pub fn write(&self) -> anyhow::Result<()> {
         let object_dir = Path::new(".git/objects").join(&self.hash_str[..2]);
         create_dir_all(&object_dir)
             .with_context(|| format!("failed to create object directory at {object_dir:?}"))?;

@@ -1,5 +1,6 @@
 use std::{
     fs::create_dir_all,
+    io::{self, Read},
     path::{Path, PathBuf},
 };
 
@@ -9,7 +10,7 @@ use git_clone::{
     cat_file::{get_kind, get_object, pretty_print},
     hash_object::hash_object,
     init::init_git,
-    object::Object,
+    object::{Object, ObjectKind},
 };
 
 #[derive(Parser)]
@@ -35,7 +36,7 @@ enum Commands {
 
     #[command(group(ArgGroup::new("print_mode").required(true).multiple(false)))]
     CatFile {
-        #[arg(short = 'p', group = "print_mode")]
+        #[arg(short, group = "print_mode")]
         pretty: bool,
         #[arg(short = 't', group = "print_mode")]
         kind: bool,
@@ -43,6 +44,12 @@ enum Commands {
     },
 
     WriteTree,
+
+    CommitTree {
+        tree: String,
+        #[arg(short)]
+        parent: Option<String>,
+    },
 }
 
 fn main() -> anyhow::Result<()> {
@@ -77,6 +84,29 @@ fn main() -> anyhow::Result<()> {
         }
 
         Commands::WriteTree => println!("{}", Object::get_tree(Path::new("."))?.hash_str),
+
+        Commands::CommitTree { tree, parent } => {
+            let mut message = Vec::new();
+            io::stdin()
+                .read_to_end(&mut message)
+                .context("failed to read the commit message from stdin")?;
+
+            let mut content = Vec::new();
+
+            content.extend_from_slice(&message);
+            content.push(0);
+            content.extend_from_slice(&hex::decode(tree)?);
+
+            if let Some(parent) = parent {
+                content.extend_from_slice(&hex::decode(parent)?);
+            }
+
+            let object = Object::new(&content, ObjectKind::Commit);
+
+            object.write()?;
+
+            println!("{}", object.hash_str);
+        }
     }
 
     Ok(())
