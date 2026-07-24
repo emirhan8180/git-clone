@@ -1,15 +1,33 @@
 use std::{
-    fs::{File, create_dir_all},
+    fs::{self, File, create_dir_all, read_dir},
     io::Write,
+    os::unix::ffi::OsStrExt,
     path::Path,
 };
 
 use anyhow::Context;
 use flate2::Compression;
-use sha1::{Digest, Sha1};
+use is_executable::IsExecutable;
+use sha1::{Digest, Sha1, digest};
 
-pub(crate) struct Object {
+fn get_object_data(content: &[u8], kind: ObjectKind) -> Vec<u8> {
+    let mut data = Vec::new();
+
+    data.extend_from_slice(match kind {
+        ObjectKind::Blob => b"blob",
+        ObjectKind::Tree => b"tree",
+    });
+    data.push(b' ');
+    data.extend_from_slice(content.len().to_string().as_bytes());
+    data.push(0);
+    data.extend_from_slice(content);
+    data
+}
+
+pub struct Object {
     data: Vec<u8>,
+    pub(crate) hash: digest::Output<Sha1>,
+    pub hash_str: String,
 }
 
 pub(crate) enum ObjectKind {
@@ -19,32 +37,22 @@ pub(crate) enum ObjectKind {
 
 impl Object {
     pub(crate) fn new(content: &[u8], kind: ObjectKind) -> Self {
-        let mut data = Vec::new();
+        let data = get_object_data(content, kind);
+        let hash = Sha1::digest(&data);
 
-        data.extend_from_slice(match kind {
-            ObjectKind::Blob => b"blob",
-            ObjectKind::Tree => b"tree",
-        });
-        data.push(b' ');
-        data.extend_from_slice(content.len().to_string().as_bytes());
-        data.push(0);
-        data.extend_from_slice(content);
-
-        Self { data }
+        Self {
+            data,
+            hash,
+            hash_str: hex::encode(hash),
+        }
     }
 
-    pub(crate) fn get_hash(&self, write: bool) -> anyhow::Result<String> {
-        let hash = hex::encode(Sha1::digest(&self.data));
-
-        if !write {
-            return Ok(hash);
-        }
-
-        let object_dir = Path::new(".git/objects").join(&hash[..2]);
+    pub(crate) fn write(&self) -> anyhow::Result<()> {
+        let object_dir = Path::new(".git/objects").join(&self.hash_str[..2]);
         create_dir_all(&object_dir)
             .with_context(|| format!("failed to create object directory at {object_dir:?}"))?;
 
-        let object_file_path = object_dir.join(&hash[2..]);
+        let object_file_path = object_dir.join(&self.hash_str[2..]);
         let file = File::create(&object_file_path)
             .with_context(|| format!("failed to create object file at {object_file_path:?}"))?;
 
@@ -53,7 +61,54 @@ impl Object {
             .write_all(&self.data)
             .with_context(|| format!("failed to write the encoded data to {object_file_path:?}"))?;
 
-        Ok(hash)
+        Ok(())
+    }
+
+    pub fn get_tree(path: &Path) -> anyhow::Result<Self> {
+        let mut content = Vec::new();
+
+        for entry in
+            read_dir(path).with_context(|| format!("failed to read the directory {path:?}"))?
+        {
+            let entry = entry.context("failed to read entry")?;
+            if entry.file_name() == ".git" {
+                continue;
+            }
+
+            let path = entry.path();
+            let (mode, object): (&[u8], _) = if path.is_dir() {
+                (b"040000", Self::get_tree(&path)?)
+            } else {
+                let mode = if path.is_executable() {
+                    b"100755"
+                } else if path.is_symlink() {
+                    b"120000"
+                } else {
+                    b"100644"
+                };
+
+                let file_content = fs::read(&path)
+                    .with_context(|| format!("failed to read contents from {path:?}"))?;
+
+                let object = Self::new(&file_content, ObjectKind::Blob);
+
+                object.write()?;
+
+                (mode, object)
+            };
+
+            content.extend_from_slice(mode);
+            content.push(b' ');
+            content.extend_from_slice(path.as_os_str().as_bytes());
+            content.push(0);
+            content.extend_from_slice(&object.hash);
+        }
+
+        let object = Self::new(&content, ObjectKind::Tree);
+
+        object.write()?;
+
+        Ok(object)
     }
 }
 
@@ -63,19 +118,19 @@ mod test {
 
     #[test]
     fn test_empty_content() {
-        let result = Object::new(b"", ObjectKind::Blob).data;
+        let result = get_object_data(b"", ObjectKind::Blob);
         assert_eq!(result, b"blob 0\0");
     }
 
     #[test]
     fn test_simple_content() {
-        let result = Object::new(b"hello", ObjectKind::Blob).data;
+        let result = get_object_data(b"hello", ObjectKind::Blob);
         assert_eq!(result, b"blob 5\0hello");
     }
 
     #[test]
     fn test_tree_object() {
-        let result = Object::new(b"abc", ObjectKind::Tree).data;
+        let result = get_object_data(b"abc", ObjectKind::Tree);
         assert_eq!(result, b"tree 3\0abc");
     }
 
@@ -85,13 +140,13 @@ mod test {
             b'b', b'l', b'o', b'b', b' ', b'4', 0, 0x00, 0x01, 0xFF, 0x7F,
         ];
 
-        let result = Object::new(&[0x00, 0x01, 0xFF, 0x7F], ObjectKind::Blob).data;
+        let result = get_object_data(&[0x00, 0x01, 0xFF, 0x7F], ObjectKind::Blob);
         assert_eq!(result, expected);
     }
 
     #[test]
     fn test_content_with_null_bytes() {
-        let result = Object::new(b"a\0b\0c", ObjectKind::Blob).data;
+        let result = get_object_data(b"a\0b\0c", ObjectKind::Blob);
         assert_eq!(result, b"blob 5\0a\0b\0c");
     }
 
@@ -100,13 +155,13 @@ mod test {
         let mut expected = b"blob 15\0".to_vec();
         expected.extend_from_slice("こんにちは".as_bytes());
 
-        let result = Object::new("こんにちは".as_bytes(), ObjectKind::Blob).data;
+        let result = get_object_data("こんにちは".as_bytes(), ObjectKind::Blob);
         assert_eq!(result, expected);
     }
 
     #[test]
     fn test_large_content() {
-        let result = Object::new(&vec![b'x'; 10_000], ObjectKind::Blob).data;
+        let result = get_object_data(&vec![b'x'; 10_000], ObjectKind::Blob);
 
         assert!(result.starts_with(b"blob 10000\0"));
         assert_eq!(&result[11..], vec![b'x'; 10_000].as_slice());
@@ -114,7 +169,7 @@ mod test {
 
     #[test]
     fn test_header_format() {
-        let result = Object::new(b"abc", ObjectKind::Blob).data;
+        let result = get_object_data(b"abc", ObjectKind::Blob);
 
         assert_eq!(&result[..7], b"blob 3\0");
         assert_eq!(&result[7..], b"abc");
@@ -122,7 +177,7 @@ mod test {
 
     #[test]
     fn test_length_matches_content() {
-        let result = Object::new(b"abcdef", ObjectKind::Blob).data;
+        let result = get_object_data(b"abcdef", ObjectKind::Blob);
 
         let nul = result.iter().position(|&b| b == 0).unwrap();
 

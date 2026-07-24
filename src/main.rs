@@ -10,7 +10,7 @@ use git_clone::{
     cat_file::{PrintMode, get_print_value},
     hash_object::hash_object,
     init::init_git,
-    write_tree::get_tree,
+    object::Object,
 };
 
 #[derive(Parser)]
@@ -87,7 +87,7 @@ fn main() -> anyhow::Result<()> {
             print!("{result}");
         }
 
-        Commands::WriteTree => println!("{}", get_tree(Path::new("."))?),
+        Commands::WriteTree => println!("{}", Object::get_tree(Path::new("."))?.hash_str),
     }
 
     Ok(())

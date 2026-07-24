@@ -21,8 +21,13 @@ pub fn hash_object(write: bool, use_stdin: bool, file: Option<PathBuf>) -> anyho
         bail!("you should either pass stdin or file option");
     };
 
-    let hash = Object::new(&content, ObjectKind::Blob).get_hash(write)?;
-    println!("{hash}");
+    let object = Object::new(&content, ObjectKind::Blob);
+
+    if write {
+        object.write()?;
+    }
+
+    println!("{}", object.hash_str);
 
     Ok(())
 }
